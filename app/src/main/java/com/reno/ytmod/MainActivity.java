@@ -1,119 +1,136 @@
 package com.reno.ytmod;
 
-import android.Manifest;
 import android.app.Activity;
 import android.app.DownloadManager;
 import android.content.Intent;
-import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
-import android.os.Message;
 import android.view.View;
 import android.view.ViewGroup;
-import android.webkit.*;
+import android.view.Window;
+import android.view.WindowManager;
+import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.URLUtil;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.Toast;
-import androidx.webkit.WebViewCompat;
-import androidx.webkit.WebViewFeature;
-
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
-import java.util.Collections;
 
 public class MainActivity extends Activity {
-    static final String START_URL = "https://m.youtube.com";
-    static final String UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
-
+    private static final String START_URL = "https://m.youtube.com/";
     private WebView web;
-    private FrameLayout root;
     private View customView;
-    private WebChromeClient.CustomViewCallback customCb;
-    private String script;
+    private WebChromeClient.CustomViewCallback customViewCallback;
+    private int originalOrientation;
 
-    @Override protected void onCreate(Bundle b) {
+    @Override
+    protected void onCreate(Bundle b) {
         super.onCreate(b);
-        if (Build.VERSION.SDK_INT >= 33) requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
-        else if (Build.VERSION.SDK_INT <= 28) requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, 1);
-
-        script = buildScript();
-        root = new FrameLayout(this);
+        requestWindowFeature(Window.FEATURE_NO_TITLE);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            getWindow().setStatusBarColor(Color.TRANSPARENT);
+            getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        }
         web = new WebView(this);
-        root.addView(web, new FrameLayout.LayoutParams(-1, -1));
-        setContentView(root);
-
+        web.setLayoutParams(new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        web.setBackgroundColor(Color.parseColor("#141218"));
+        setContentView(web);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setDatabaseEnabled(true);
-        s.setUserAgentString(UA);
         s.setMediaPlaybackRequiresUserGesture(false);
-        s.setSupportMultipleWindows(true);
-        s.setJavaScriptCanOpenWindowsAutomatically(true);
+        s.setAllowFileAccess(true);
+        s.setAllowContentAccess(true);
         s.setLoadWithOverviewMode(true);
-
-        CookieManager cm = CookieManager.getInstance();
-        cm.setAcceptCookie(true);
-        cm.setAcceptThirdPartyCookies(web, true);
-
-        web.addJavascriptInterface(new Bridge(), "RenoAndroid");
-
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            WebViewCompat.addDocumentStartJavaScript(web, script, Collections.singleton("https://*.youtube.com"));
-        }
-
+        s.setUseWideViewPort(true);
+        s.setSupportZoom(false);
+        s.setBuiltInZoomControls(false);
+        s.setDisplayZoomControls(false);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) s.setSafeBrowsingEnabled(false);
+        web.addJavascriptInterface(new Bridge(), "RenoBridge");
         web.setWebViewClient(new WebViewClient() {
-            @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
-                return handleUrl(r.getUrl());
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri uri = request != null ? request.getUrl() : null;
+                return uri != null && handleUrl(uri);
             }
-            @Override public void onPageFinished(WebView v, String url) {
-                cm.flush();
-                if (url != null && url.contains("youtube.com")) v.evaluateJavascript(script, null); // страховка (guard внутри)
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                return url != null && handleUrl(Uri.parse(url));
+            }
+            @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                super.onPageStarted(view, url, favicon);
+                view.evaluateJavascript(buildScript(), null);
+            }
+            @Override
+            public void onLoadResource(WebView view, String url) {
+                super.onLoadResource(view, url);
+                view.evaluateJavascript("if(!window.__renoLoaded){" + buildScript() + "}", null);
+            }
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                view.evaluateJavascript(buildScript(), null);
+                CookieManager.getInstance().flush();
             }
         });
-
         web.setWebChromeClient(new WebChromeClient() {
-            @Override public void onShowCustomView(View view, CustomViewCallback cb) {
-                if (customView != null) { cb.onCustomViewHidden(); return; }
-                customView = view; customCb = cb;
-                root.addView(view, new FrameLayout.LayoutParams(-1, -1));
-                web.setVisibility(View.GONE);
-                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+            @Override
+            public void onShowCustomView(View view, CustomViewCallback callback) {
+                if (customView != null) { callback.onCustomViewHidden(); return; }
+                customView = view;
+                customViewCallback = callback;
+                originalOrientation = getRequestedOrientation();
+                FrameLayout decor = (FrameLayout) getWindow().getDecorView();
+                decor.addView(customView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
                 hideBars(true);
             }
-            @Override public void onHideCustomView() {
+            @Override
+            public void onHideCustomView() {
                 if (customView == null) return;
-                root.removeView(customView);
+                FrameLayout decor = (FrameLayout) getWindow().getDecorView();
+                decor.removeView(customView);
                 customView = null;
-                web.setVisibility(View.VISIBLE);
-                if (customCb != null) customCb.onCustomViewHidden();
-                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+                if (customViewCallback != null) { customViewCallback.onCustomViewHidden(); customViewCallback = null; }
+                setRequestedOrientation(originalOrientation);
                 hideBars(false);
             }
-            @Override public boolean onCreateWindow(WebView v, boolean dialog, boolean gesture, Message msg) {
-                // window.open / target=_blank: ловим URL во временном WebView и открываем в системном браузере
-                WebView tmp = new WebView(MainActivity.this);
-                tmp.setWebViewClient(new WebViewClient() {
-                    @Override public boolean shouldOverrideUrlLoading(WebView w, WebResourceRequest r) {
-                        openExternal(r.getUrl()); w.destroy(); return true;
-                    }
-                    @Override public void onPageStarted(WebView w, String url, android.graphics.Bitmap f) {
-                        if (url != null && !url.equals("about:blank")) { openExternal(Uri.parse(url)); w.stopLoading(); w.destroy(); }
+            @Override
+            public boolean onCreateWindow(WebView v, boolean dialog, boolean gesture, android.os.Message msg) {
+                WebView.WebViewTransport transport = (WebView.WebViewTransport) msg.obj;
+                WebView temp = new WebView(MainActivity.this);
+                temp.setWebViewClient(new WebViewClient() {
+                    @Override
+                    public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                        Uri uri = request != null ? request.getUrl() : null;
+                        if (uri != null) handleUrl(uri);
+                        return true;
                     }
                 });
-                ((WebView.WebViewTransport) msg.obj).setWebView(tmp);
+                transport.setWebView(temp);
                 msg.sendToTarget();
                 return true;
             }
         });
-
         web.setDownloadListener((url, ua, cd, mime, len) -> download(url, ua, cd, mime));
-
         if (b == null) web.loadUrl(START_URL); else web.restoreState(b);
         hideBars(false);
     }
-
     private boolean handleUrl(Uri u) {
         String h = u.getHost() == null ? "" : u.getHost();
         String sc = u.getScheme() == null ? "" : u.getScheme();
@@ -124,12 +141,10 @@ public class MainActivity extends Activity {
         openExternal(u); // SaveFrom, 9xbuddy, Cobalt и пр.
         return true;
     }
-
     private void openExternal(Uri u) {
         try { startActivity(new Intent(Intent.ACTION_VIEW, u).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
         catch (Exception e) { Toast.makeText(this, "Не удалось открыть ссылку", Toast.LENGTH_SHORT).show(); }
     }
-
     private void download(String url, String ua, String cd, String mime) {
         if (url.startsWith("blob:") || url.startsWith("data:")) {
             Toast.makeText(this, "blob/data-ссылки DownloadManager не поддерживает", Toast.LENGTH_LONG).show();
@@ -149,14 +164,12 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "Ошибка загрузки: " + e.getMessage(), Toast.LENGTH_LONG).show();
         }
     }
-
     private String buildScript() {
         String shim = readAsset("gm_shim.js"), mod = readAsset("mod.js");
         return "(function(){if(window.__renoLoaded)return;window.__renoLoaded=true;\n" + shim + "\n"
-             + "function __run(){try{\n" + mod + "\n}catch(e){console.error('[Reno mod]',e)}}\n"
-             + "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',__run);else __run();\n})();";
+                + "function __run(){try{\n" + mod + "\n}catch(e){console.error('[Reno mod]',e)}}\n"
+                + "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',__run);else __run();\n})();";
     }
-
     private String readAsset(String n) {
         try (InputStream in = getAssets().open(n)) {
             ByteArrayOutputStream o = new ByteArrayOutputStream();
@@ -165,38 +178,40 @@ public class MainActivity extends Activity {
             return o.toString("UTF-8");
         } catch (Exception e) { return ""; }
     }
-
     private void hideBars(boolean hide) {
         getWindow().getDecorView().setSystemUiVisibility(hide
-            ? View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-              | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-            : View.SYSTEM_UI_VISIBILITY_NONE);
+                ? View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                : View.SYSTEM_UI_FLAG_VISIBLE);
     }
-
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+    }
     class Bridge {
         @JavascriptInterface public void openTab(String url) {
             runOnUiThread(() -> openExternal(Uri.parse(url)));
         }
     }
-
-    @Override public void onBackPressed() {
+    @Override
+    public void onBackPressed() {
         if (customView != null) { web.getWebChromeClient().onHideCustomView(); }
         else if (web.canGoBack()) web.goBack();
         else super.onBackPressed();
     }
-
-    @Override protected void onPause() {
+    @Override
+    protected void onPause() {
         super.onPause();
         // WebView намеренно НЕ ставится на паузу -> звук продолжает играть. Сервис держит процесс живым.
         try { startForegroundService(new Intent(this, KeepAliveService.class)); } catch (Exception ignored) {}
         CookieManager.getInstance().flush();
     }
-
-    @Override protected void onResume() {
+    @Override
+    protected void onResume() {
         super.onResume();
         stopService(new Intent(this, KeepAliveService.class));
         web.onResume();
     }
-
-    @Override protected void onSaveInstanceState(Bundle o) { super.onSaveInstanceState(o); web.saveState(o); }
-}
+    @Override
+    protected void onSaveInstanceState(Bundle o) { super.onSaveInstanceState(o); web.saveState(o); }
+                                       }
