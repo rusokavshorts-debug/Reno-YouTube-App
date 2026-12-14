@@ -75,17 +75,16 @@ public class MainActivity extends Activity {
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
-                view.evaluateJavascript(buildScript(), null);
             }
             @Override
             public void onLoadResource(WebView view, String url) {
                 super.onLoadResource(view, url);
-                view.evaluateJavascript("if(!window.__renoLoaded){" + buildScript() + "}", null);
+                view.evaluateJavascript("if(!window.__renoLoaded && document.body){" + buildScript() + "}", null);
             }
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
-                view.evaluateJavascript(buildScript(), null);
+                view.evaluateJavascript("if(!window.__renoLoaded){" + buildScript() + "}", null);
                 CookieManager.getInstance().flush();
             }
         });
@@ -214,4 +213,4 @@ public class MainActivity extends Activity {
     }
     @Override
     protected void onSaveInstanceState(Bundle o) { super.onSaveInstanceState(o); web.saveState(o); }
-                                       }
+            }
